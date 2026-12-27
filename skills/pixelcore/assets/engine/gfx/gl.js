@@ -160,7 +160,8 @@ export function createProgram(gl, vsSource, fsSource, name = 'program') {
   const pool = poolOf(gl), key = vsSource + '\0' + fsSource;
   const spare = pool.free.get(key)?.pop();
   if (spare) { spare.reset(); pool.used.set(spare.made.program, spare); return spare.made; }
-  const program = linkedProgram(gl, vsSource, fsSource, name);
+  // one that was compiled ahead (offerProgram) is taken
+  const program = OFFERED.get(gl)?.get(withDefines(gl, vsSource) + '\0' + withDefines(gl, fsSource))?.pop() ?? linkedProgram(gl, vsSource, fsSource, name);
 
   /** @type {Record<string, WebGLUniformLocation|null>} */
   const loc = {};
@@ -222,6 +223,15 @@ function linkedProgram(gl, vsSource, fsSource, name) {
   gl.deleteShader(fs);
   return program;
 }
+/** @type {WeakMap<object, Map<string, WebGLProgram[]>>} programs compiled ahead, by their whole text */
+const OFFERED = new WeakMap;
+/** Hand over a program that is linked already: the next createProgram with the same text (as gl.shaderSource got it) takes it. */
+export function offerProgram(/** @type {WebGL2RenderingContext} */ gl, /** @type {string} */ vs, /** @type {string} */ fs, /** @type {WebGLProgram} */ program) {
+  const offered = OFFERED.get(gl) ?? new Map(), key = vs + '\0' + fs;
+  OFFERED.set(gl, offered);
+  const same = offered.get(key);
+  if (same) same.push(program); else offered.set(key, [program]);
+}
 /** @typedef {{ key: string, made: Program, reset: () => void }} Pooled */
 /** @type {WeakMap<object, { used: Map<WebGLProgram, Pooled>, free: Map<string, Pooled[]> }>} */
 const POOLS = new WeakMap;
@@ -247,6 +257,7 @@ function poolOf(/** @type {WebGL2RenderingContext} */ gl) {
 export function forgetPrograms(/** @type {WebGL2RenderingContext} */ gl) {
   const pool = POOLS.get(gl);
   if (pool) { pool.used.clear(); pool.free.clear(); }
+  OFFERED.delete(gl);
 }
 /** Half the size of the view, for the programs made from here on. */
 export function setViewHalf(/** @type {WebGL2RenderingContext} */ gl, /** @type {number} */ x, /** @type {number} */ y) { VIEW_HALVES.set(gl, [x, y]); }
@@ -280,13 +291,14 @@ export function setShaderDefines(gl, text) { DEFINES.set(gl, text || ''); }
 /** @param {WebGL2RenderingContext} gl @returns {string} the registered block ('' when none) */
 export function getShaderDefines(gl) { return DEFINES.get(gl) || ''; }
 
+/** A shader's whole text, with the block of #defines in it. */
+function withDefines(gl, source) {
+  const defs = DEFINES.get(gl), m = defs && /^\s*#version[^\n]*\n/.exec(source);
+  return m ? m[0] + defs + (defs.endsWith('\n') ? '' : '\n') + source.slice(m[0].length) : source;
+}
 function compileShader(gl, type, source, name) {
   const sh = /** @type {WebGLShader} */ (gl.createShader(type));
-  const defs = DEFINES.get(gl);
-  if (defs) {
-    const m = /^\s*#version[^\n]*\n/.exec(source);
-    if (m) source = m[0] + defs + (defs.endsWith('\n') ? '' : '\n') + source.slice(m[0].length);
-  }
+  source = withDefines(gl, source);
   gl.shaderSource(sh, source);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
