@@ -247,13 +247,18 @@ export function createGradePass(gl, caps, size) {
   /** gMat of the frame, null = no surface keeps to a ramp @type {WebGLTexture|null} */ let surfMat = null;
   let heldVersion = -1;
 
-  const dbg = createProgram(gl, FULLSCREEN_VS, DEBUG_FS, 'debugview');
-  const D = dbg.loc;
-  gl.useProgram(dbg.program);
-  gl.uniform1i(D.u_albedo, 0);
-  gl.uniform1i(D.u_aux, 1);
-  gl.uniform1i(D.u_tex, 2);
-  gl.uniform2f(D.u_invBuf, 1 / W, 1 / H);
+  // the debug views: their program is made when one is asked for
+  /** @type {any} */ let dbg = null;
+  /** @type {any} */ let D = null;
+  const makeDebug = () => {
+    dbg = createProgram(gl, FULLSCREEN_VS, DEBUG_FS, 'debugview');
+    D = dbg.loc;
+    gl.useProgram(dbg.program);
+    gl.uniform1i(D.u_albedo, 0);
+    gl.uniform1i(D.u_aux, 1);
+    gl.uniform1i(D.u_tex, 2);
+    gl.uniform2f(D.u_invBuf, 1 / W, 1 / H);
+  };
 
   // placeholders so no sampler is ever left without a texture
   const dummyLut = createTexture(gl, { width: 1, height: 1, depth: 1, data: new Uint8Array([0, 0, 0, 255]) });
@@ -462,6 +467,7 @@ export function createGradePass(gl, caps, size) {
      * @param {import('../gl.js').Target} [out]
      */
     renderDebug(view, gAlbedo, gAux, tex, cls, gain = 1, out = target) {
+      if (!dbg) makeDebug();
       out.bind();
       gl.disable(gl.BLEND);
       gl.useProgram(dbg.program);
@@ -525,7 +531,7 @@ export function createGradePass(gl, caps, size) {
       if (cyc) gl.deleteTexture(cyc.tex);
       for (const t of dimTabs) gl.deleteTexture(t.tex);
       if (rampTex) gl.deleteTexture(rampTex);
-      gl.deleteProgram(dbg.program);
+      if (dbg) gl.deleteProgram(dbg.program);
       gl.deleteTexture(dummyLut);
       gl.deleteTexture(dummyPal);
       for (const gp of cache.values()) if (gp) { gl.deleteTexture(gp.lut); gl.deleteTexture(gp.pal); }

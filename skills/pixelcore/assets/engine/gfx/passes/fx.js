@@ -1037,7 +1037,7 @@ export class FxBatch {
     this._gl = gl; this._bufW = size.width; this._bufH = size.height;
     // (after a context restore these belong to the lost context: made again on first use)
     this._sceneCopy = null; this._heldProg = null; this._tag = null; this._tagFbo = null; this._tagOf = null; this.tagged = 0;
-    this._prog = this._build(gl, false);
+    this._prog = null;                                       // (made with the first mark: flush)
     this._dummy = createTexture(gl, { width: 1, height: 1, data: new Uint8Array(4) });
     this._vao = gl.createVertexArray();
     this._vbo = gl.createBuffer();
@@ -1115,9 +1115,9 @@ export class FxBatch {
   flush(target, t, E) {
     const gl = this._gl, n = this.count, held = this._held || this.cover;
     this.lastCount = n; this.tagged = 0; this._covered = false;
-    if (!gl || !this._prog || n === 0) return 0;
+    if (!gl || n === 0) return 0;
     if (held) this.prepare();
-    const prog = held ? this._heldProg : this._prog;
+    const prog = held ? this._heldProg : (this._prog ??= this._build(gl, false));
     const scene = this._readsScene ? this._copyScene(gl, target) : null;
     if (held) { this._bindTagged(gl, target); this.tagged = this._used; this._covered = this.cover; } else target.bind();
     gl.enable(gl.BLEND);

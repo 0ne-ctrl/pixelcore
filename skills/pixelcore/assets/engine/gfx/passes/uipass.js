@@ -171,13 +171,9 @@ export class UiBatch {
    * @param {WebGL2RenderingContext} gl
    */
   init(gl) {
-    this._gl = gl;
+    this._gl = gl; this._prog = null;
     // LINEAR: the present pass samples it with sharp-bilinear at non-integer scales
     this.target = createTarget(gl, { width: this.width, height: this.height, attachments: [{ filter: gl.LINEAR }] });
-    const prog = this._prog = createProgram(gl, UI_VS, UI_FS, 'ui');
-    gl.useProgram(prog.program);
-    gl.uniform1i(prog.loc.u_atlas, 0);
-    gl.uniform2f(prog.loc.u_viewSize, this.width, this.height);
     this._vao = gl.createVertexArray();
     this._vbo = gl.createBuffer();
     gl.bindVertexArray(this._vao);
@@ -204,19 +200,30 @@ export class UiBatch {
     this._dirty = false;
   }
 
+  /** The program, made with the first thing drawn. */
+  _program() {
+    const gl = /** @type {WebGL2RenderingContext} */ (this._gl);
+    const prog = this._prog = createProgram(gl, UI_VS, UI_FS, 'ui');
+    gl.useProgram(prog.program);
+    gl.uniform1i(prog.loc.u_atlas, 0);
+    gl.uniform2f(prog.loc.u_viewSize, this.width, this.height);
+    return prog;
+  }
+
   /**
    * Render the queued UI into the UI layer (cleared to transparent first).
    * @returns {number} instances drawn
    */
   flush() {
-    const gl = this._gl, prog = this._prog, target = this.target, n = this.count;
+    const gl = this._gl, target = this.target, n = this.count;
     this.lastCount = n;
-    if (!gl || !prog || !target) return 0;
+    if (!gl || !target) return 0;
     target.bind();
     gl.disable(gl.BLEND);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (n === 0) return 0;
+    const prog = this._prog ?? this._program();
     if (this._dirty) this._uploadAtlas();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
