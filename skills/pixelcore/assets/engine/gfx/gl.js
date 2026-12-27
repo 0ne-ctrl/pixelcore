@@ -156,6 +156,57 @@ void main() {
  * @returns {Program}
  */
 export function createProgram(gl, vsSource, fsSource, name = 'program') {
+  // a program made on this context before and freed since is used again, as new (poolOf)
+  const pool = poolOf(gl), key = vsSource + '\0' + fsSource;
+  const spare = pool.free.get(key)?.pop();
+  if (spare) { spare.reset(); pool.used.set(spare.made.program, spare); return spare.made; }
+  const program = linkedProgram(gl, vsSource, fsSource, name);
+
+  /** @type {Record<string, WebGLUniformLocation|null>} */
+  const loc = {};
+  /** @type {Record<string, (v: any) => void>} */
+  const setters = {};
+  /** @type {(() => void)[]} sets every uniform back to zero */
+  const clears = [];
+  const nUniforms = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < nUniforms; i++) {
+    const info = gl.getActiveUniform(program, i);
+    if (!info) continue;
+    const base = info.name.replace(/\[0\]$/, '');
+    const l = gl.getUniformLocation(program, info.name);
+    loc[base] = l;
+    setters[base] = makeSetter(gl, info.type, info.size, l);
+    if (l) clears.push(clearer(gl, info.type, info.size, l));
+  }
+  /** @type {Record<string, number>} */
+  const attr = {};
+  const nAttr = gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES);
+  for (let i = 0; i < nAttr; i++) {
+    const info = gl.getActiveAttrib(program, i);
+    if (info) attr[info.name] = gl.getAttribLocation(program, info.name);
+  }
+  const made = {
+    program, loc, attr,
+    use() { gl.useProgram(program); },
+    set(values) {
+      for (const k in values) {
+        const s = setters[k];
+        if (s) s(values[k]); // silently ignore uniforms optimised out by the compiler
+      }
+    },
+  };
+  const setHalf = () => { if (loc.u_viewHalf) { gl.useProgram(program); gl.uniform2fv(loc.u_viewHalf, VIEW_HALVES.get(gl) || [0, 0]); } };
+  const reset = () => { gl.useProgram(program); for (const clear of clears) clear(); setHalf(); };
+  setHalf();
+  pool.used.set(program, { key, made, reset });
+  return made;
+}
+
+// PROGRAMS ARE USED AGAIN. Compiling them is the slow part of a new renderer, and only VIEW_HALF depends on the view's size, so
+// that is a uniform. When a phone is turned, the new renderer on the same canvas takes over the programs of the old one:
+// deleteProgram puts them aside, createProgram takes them back. Each has one owner at a time and comes back with every uniform at zero.
+/** Compile and link a program, and wait for the outcome. */
+function linkedProgram(gl, vsSource, fsSource, name) {
   const vs = compileShader(gl, gl.VERTEX_SHADER, vsSource, name + '.vs');
   const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSource, name + '.fs');
   const program = /** @type {WebGLProgram} */ (gl.createProgram());
@@ -169,37 +220,52 @@ export function createProgram(gl, vsSource, fsSource, name = 'program') {
   }
   gl.deleteShader(vs);
   gl.deleteShader(fs);
-
-  /** @type {Record<string, WebGLUniformLocation|null>} */
-  const loc = {};
-  /** @type {Record<string, (v: any) => void>} */
-  const setters = {};
-  const nUniforms = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
-  for (let i = 0; i < nUniforms; i++) {
-    const info = gl.getActiveUniform(program, i);
-    if (!info) continue;
-    const base = info.name.replace(/\[0\]$/, '');
-    const l = gl.getUniformLocation(program, info.name);
-    loc[base] = l;
-    setters[base] = makeSetter(gl, info.type, info.size, l);
-  }
-  /** @type {Record<string, number>} */
-  const attr = {};
-  const nAttr = gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES);
-  for (let i = 0; i < nAttr; i++) {
-    const info = gl.getActiveAttrib(program, i);
-    if (info) attr[info.name] = gl.getAttribLocation(program, info.name);
-  }
-  return {
-    program, loc, attr,
-    use() { gl.useProgram(program); },
-    set(values) {
-      for (const k in values) {
-        const s = setters[k];
-        if (s) s(values[k]); // silently ignore uniforms optimised out by the compiler
-      }
-    },
+  return program;
+}
+/** @typedef {{ key: string, made: Program, reset: () => void }} Pooled */
+/** @type {WeakMap<object, { used: Map<WebGLProgram, Pooled>, free: Map<string, Pooled[]> }>} */
+const POOLS = new WeakMap;
+/** @type {WeakMap<object, number[]>} half the view, by context */
+const VIEW_HALVES = new WeakMap;
+/** The programs of a context: in use, and free. */
+function poolOf(/** @type {WebGL2RenderingContext} */ gl) {
+  let pool = POOLS.get(gl);
+  if (pool) return pool;
+  const made = pool = { used: new Map(), free: new Map() };
+  POOLS.set(gl, made);
+  const del = gl.deleteProgram.bind(gl);
+  gl.deleteProgram = (/** @type {WebGLProgram|null} */ program) => {
+    const entry = program && made.used.get(program);
+    if (!entry) return del(program);
+    made.used.delete(program);
+    const same = made.free.get(entry.key);
+    if (same) same.push(entry); else made.free.set(entry.key, [entry]);
   };
+  return made;
+}
+/** The context is lost: so are its programs. */
+export function forgetPrograms(/** @type {WebGL2RenderingContext} */ gl) {
+  const pool = POOLS.get(gl);
+  if (pool) { pool.used.clear(); pool.free.clear(); }
+}
+/** Half the size of the view, for the programs made from here on. */
+export function setViewHalf(/** @type {WebGL2RenderingContext} */ gl, /** @type {number} */ x, /** @type {number} */ y) { VIEW_HALVES.set(gl, [x, y]); }
+/** What sets a uniform back to zero, as it is in a new program. */
+function clearer(/** @type {WebGL2RenderingContext} */ gl, /** @type {number} */ type, /** @type {number} */ size, /** @type {WebGLUniformLocation|null} */ l) {
+  const zeros = (/** @type {number} */ n) => new Float32Array(n * size), ints = (/** @type {number} */ n) => new Int32Array(n * size);
+  switch (type) {
+    case gl.FLOAT: { const z = zeros(1); return () => gl.uniform1fv(l, z); }
+    case gl.FLOAT_VEC2: { const z = zeros(2); return () => gl.uniform2fv(l, z); }
+    case gl.FLOAT_VEC3: { const z = zeros(3); return () => gl.uniform3fv(l, z); }
+    case gl.FLOAT_VEC4: { const z = zeros(4); return () => gl.uniform4fv(l, z); }
+    case gl.INT_VEC2: case gl.BOOL_VEC2: { const z = ints(2); return () => gl.uniform2iv(l, z); }
+    case gl.INT_VEC3: case gl.BOOL_VEC3: { const z = ints(3); return () => gl.uniform3iv(l, z); }
+    case gl.INT_VEC4: case gl.BOOL_VEC4: { const z = ints(4); return () => gl.uniform4iv(l, z); }
+    case gl.FLOAT_MAT2: { const z = zeros(4); return () => gl.uniformMatrix2fv(l, false, z); }
+    case gl.FLOAT_MAT3: { const z = zeros(9); return () => gl.uniformMatrix3fv(l, false, z); }
+    case gl.FLOAT_MAT4: { const z = zeros(16); return () => gl.uniformMatrix4fv(l, false, z); }
+    default: { const z = ints(1); return () => gl.uniform1iv(l, z); }                // INT, BOOL, every sampler
+  }
 }
 
 /** @type {WeakMap<object, string>} per-context `#define` block (setShaderDefines) */

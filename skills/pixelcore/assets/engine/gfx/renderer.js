@@ -60,7 +60,7 @@
 // r.setZoom(k, cx, cy) punch-in by a whole factor (a cut; present.js) · stats.ambientCeiling (flat-light warning) ·
 // stats.key (what the env asks of the key: shadows, cast, cookie, drift, shafts, rim).
 
-import { createContext, createGpuTimer, createTarget, createTexture, gpuMemory, setShaderDefines } from './gl.js';
+import { createContext, createGpuTimer, createTarget, createTexture, forgetPrograms, gpuMemory, setShaderDefines, setViewHalf } from './gl.js';
 import { AIR_KINDS, AIR_STEPS, airRow, airTint } from './air.js';
 import { Batch } from './batch.js';
 import { createRampSet, prebuildPaletteLUT, rampLacks } from './palette.js';
@@ -708,9 +708,9 @@ export function createRenderer(canvas, opts = {}) {
   const D = !od ? DEPTH : typeof od.glsl === 'string' && od.Z ? od : createDepthModel(od);
   /** size handed to every pass factory: the buffer, plus the depth model and the view */
   const bufSize = Object.freeze({ width: BW, height: BH, depth: D, viewWidth: W, viewHeight: H, pad: PAD });
-  const fl = (/** @type {number} */ n) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
   /** `#define`s every shader of this renderer gets (gl.js setShaderDefines): the depth model and the view size */
-  const shaderDefines = `${D.glsl}#define VIEW_W ${fl(W)}\n#define VIEW_H ${fl(H)}\n#define VIEW_HALF vec2(${fl(W / 2)}, ${fl(H / 2)})\n`;
+  // the view's size is a uniform, not written into the programs: so another size can use them again (gl.js poolOf)
+  const shaderDefines = `${D.glsl}uniform highp vec2 u_viewHalf;\n#define VIEW_HALF u_viewHalf\n#define VIEW_W (u_viewHalf.x * 2.0)\n#define VIEW_H (u_viewHalf.y * 2.0)\n`;
   const lb = opts.letterbox ?? [0.027, 0.031, 0.039];
   const letterbox = new Float32Array([lb[0], lb[1], lb[2], 1]);
   const autoResize = opts.autoResize !== false;
@@ -1445,6 +1445,7 @@ export function createRenderer(canvas, opts = {}) {
     const c = createContext(canvas);     // same context object after a restore; re-enables extensions
     gl = c.gl; caps = c.caps;
     ctx.gl = gl; ctx.caps = caps;
+    setViewHalf(gl, W / 2, H / 2);
     setShaderDefines(gl, shaderDefines); // before any program of this renderer is compiled
     white = createTexture(gl, { width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) });
     black = createTexture(gl, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 255]) });
@@ -2010,7 +2011,7 @@ export function createRenderer(canvas, opts = {}) {
 
   // ---- context loss -----------------------------------------------------------------------
 
-  const onLost = (/** @type {Event} */ e) => { e.preventDefault(); lost = true; stats.contextLost = true; inFrame = false; };
+  const onLost = (/** @type {Event} */ e) => { e.preventDefault(); lost = true; forgetPrograms(gl); stats.contextLost = true; inFrame = false; };
   const onRestored = () => {
     try {
       const t0 = performance.now();
