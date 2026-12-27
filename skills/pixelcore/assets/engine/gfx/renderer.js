@@ -2293,6 +2293,17 @@ export function createRenderer(canvas, opts = {}) {
     },
 
     /**
+     * Move a baked layer to another place of the world without uploading it again.
+     * @param {string} name @param {number} x @param {number} y whole world px
+     * @returns {boolean} false if the layer is unknown
+     */
+    moveLayer(name, x, y) {
+      if (lost) return false;
+      layerEpoch++;
+      return gbuffer.moveLayer(name, x, y);
+    },
+
+    /**
      * A LIVE LAYER: a rectangle of px its owner draws on the GPU each time it changes (smoke, flying chunks, a material
      * simulation), lit, shaded, fogged and snapped to the palette like baked art. For px computed on the CPU, or a few
      * hundred that change now and then, updateLayerRect() on a baked layer is simpler.

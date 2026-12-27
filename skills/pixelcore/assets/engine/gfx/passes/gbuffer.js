@@ -647,6 +647,22 @@ export function createGBufferPass(gl, caps, size) {
   }
 
   /**
+   * Move a layer without sending its px again (a large drawing that floats).
+   * @param {string} name @param {number} x @param {number} y whole world px
+   * @returns {boolean} false when the layer is unknown
+   */
+  function moveLayer(name, x, y) {
+    for (let i = 0; i < layers.length; i++) {
+      const l = layers[i];
+      if (l.name !== name) continue;
+      l.x = x; l.y = y;
+      if (l.src) { l.src.x = x; l.src.y = y; }
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Does any baked pixel that can emit into the light scene lie inside the buffer (plus `margin`
    * px)? Conservative (128 px cells); a cell's pixels are read the first time it is asked about.
    * @param {Float64Array} camF @param {number} [margin]
@@ -953,6 +969,7 @@ export function createGBufferPass(gl, caps, size) {
     setLayers,
     /** layer chunks not on the GPU yet (uploads are synchronous: always 0; kept for readers) */ get pending() { return 0; },
     updateLayerRect,
+    moveLayer,
     setLive, freeLive, refreshLive, liveHash,
     emissiveInView, lightSeen, askBatch,
     /** goes up when baked px that block or give light change */ get lightStamp() { return lightStamp; },
