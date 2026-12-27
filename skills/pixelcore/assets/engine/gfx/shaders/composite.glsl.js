@@ -226,6 +226,7 @@ uniform sampler2D u_masks;  // the callers' cookie bitmaps in view, RG8, a band 
 uniform vec3 u_ptNear;      // extra tint of the surface term inside the first step (gone halfway to the second)
 uniform vec4 u_ptQ;         // x levels (0 smooth, < 0 three hard steps), y fade end (fraction of the last threshold),
                             // z spark light on its carrier's pixels (0..1), w unused
+uniform int u_shapes;         // 1 = lamps can be spots, tubes or panes, reach only some depths or stand behind a px; 0 = none does
 uniform vec4 u_scat;        // the air's share of lights with scatter: x = gain, y = flat levels (0 = smooth, −1 = the steps of gfx/air.js), z = px of
                             // ordered seam between two of them, w = depth byte beyond which a px shows it
 uniform vec4 u_ptAir[MAX_POINTS];    // a lamp's two tones in the air (gfx/air.js airTones): Oklab a, b of its body, a, b of its core …
@@ -245,6 +246,7 @@ float g_airS = 0.0;         // the strength of that step, 0 … 1, + 1 in the la
 float g_grain = 0.0;        // noise of what floats in the air at this px, −0.5 … 0.5
 float g_order = 0.5;        // the px's place in the ordered pattern of the lit air
 float g_across = 0.0;       // where in a spot's cone the px is: 0 its axis … 1 its side
+uniform vec4 u_matK;        // x = 1 while materials or ao are in use, y = occlusion.fill, z = occlusion.key, w = luminance the gloss stops under (0 = none)
 float g_gloss = 0.0;        // gloss of this px's material (the lamps add their highlight to g_spec)
 float g_thin = 0.0;         // transl of this px's material: that share of what a lamp sheds on its far side comes through
 vec3 g_spec = vec3(0.0);
@@ -496,7 +498,7 @@ vec3 tubeLight(int id, vec2 p, vec2 n, bool solid, vec4 lp, vec3 rgb, vec3 tb, f
   if (u_ptQ.x > 0.5) v = floor(v / u_ptV.x * u_ptQ.x + 0.5) * (u_ptV.x / u_ptQ.x);
   else if (u_ptQ.x < -0.5) v = v >= 0.5 * (u_ptV.x + u_ptV.y) ? u_ptV.x : v >= 0.5 * (u_ptV.y + u_ptV.z) ? u_ptV.y : v >= 0.5 * u_ptV.z ? u_ptV.z : 0.0;
   v *= 1.0 + (g_dith - 0.5) * u_ptDith.x + g_wob * u_ptW.x;
-  if (g_gloss > 0.0) g_spec += rgb * (vs / 3.0 * glossLevel(n, vec3(T * clamp(t0, -h, h) - rel, max(lp.z, 1.0))));
+  if (u_matK.x > 0.5) if (g_gloss > 0.0) g_spec += rgb * (vs / 3.0 * glossLevel(n, vec3(T * clamp(t0, -h, h) - rel, max(lp.z, 1.0))));
   return rgb * mix(vec3(1.0), u_ptNear, smoothstep(0.5 * (u_ptT.y + u_ptT.x), u_ptT.x, top)) * v;
 }
 
@@ -513,7 +515,7 @@ vec3 pointLight(vec2 p, vec2 n, bool solid, bool carrier, float zb, bool lit, fl
   float rise = onFloor ? max(u_floor.x - zb, 0.0) : 0.0, flat_ = onFloor ? u_floor.y : 1.0, tall = onFloor ? inversesqrt(max(1.0 - flat_ * flat_, 0.04)) : 0.0;
   // (a face asks from 2.5 px in front of its foot: the rim of a slanted footprint goes in steps)
   vec2 ahead = onFloor ? vec2(n.x, n.y * flat_) * 2.5 : vec2(0.0);
-  if (onFloor) { p.y += rise; p += ahead; solid = standsAt(ivec2(p), textureSize(u_scene, 0) - 1) >= 0.5; }
+  if (u_floor.x > 0.5) { p.y += rise; p += ahead; solid = standsAt(ivec2(p), textureSize(u_scene, 0) - 1) >= 0.5; }
   // where the px looks, for the bounce: (0, 0) is up, but what stands on no footprint and gives no normal (a figure) shows its front
   vec3 look = rise > 1.5 && !solid && dot(n, n) < 0.001 ? vec3(0.0, 1.0, 0.0) : vec3(n, sqrt(max(1.0 - dot(n, n), 0.0)));
   float uMin = u_ptQ.x < -0.5 ? u_ptT.z : u_ptT.z * u_ptQ.y;
@@ -524,41 +526,41 @@ vec3 pointLight(vec2 p, vec2 n, bool solid, bool carrier, float zb, bool lit, fl
     vec4 lp = u_ptPos[i], ex = u_ptExt[i], col = u_ptCol[i];
     bool lands = lit && ex.z > -0.5;                       // (land: false: a light for the air alone)
     float ez = ex.z > -0.5 ? ex.z : -1.0 - ex.z, za = floor(ez / 65536.0), zr = ez - za * 65536.0;
-    if (zr > 0.5) { float zn = floor(zr / 256.0); if (zb < zn - 0.5 || zb > zr - zn * 256.0 + 0.5) continue; }   // on
-    if (col.a > 3.5) {
+    if (u_shapes > 0) if (zr > 0.5) { float zn = floor(zr / 256.0); if (zb < zn - 0.5 || zb > zr - zn * 256.0 + 0.5) continue; }   // on
+    if (u_shapes > 0) if (col.a > 3.5) {
       // light from afar: as strong all over what it falls on, no falloff, no march
       float end = abs(ex.y) - 8192.0;
       if (!lands || (ex.y > 0.5 && p.y < end) || (ex.y < -0.5 && p.y >= end)) continue;
       vec2 rel = p - g_mid - lp.xy, at = vec2(dot(rel, u_ptShape[i].xy), dot(rel, u_ptShape[i].zw)), to = vec2(cos(za * 0.02454369), sin(za * 0.02454369));
       float lv = paneLevel(int(floor(ex.w + 0.5)), at, u_ptShape[i], lp.z + lp.w * at.x + ex.x * at.y);
       if (lv <= 0.0) continue;
-      if (g_gloss > 0.0) g_spec += col.rgb * (lv * glossLevel(n, vec3(to, 0.6)));
+      if (u_matK.x > 0.5) if (g_gloss > 0.0) g_spec += col.rgb * (lv * glossLevel(n, vec3(to, 0.6)));
       if (dot(n, n) > 0.001) lv *= clamp(1.0 + u_ptN.x * dot(n, to), 0.5, 1.5);
       sum += col.rgb * (lv * u_ptV.x);                     // (as bright as a lamp of the same intensity at its core)
       continue;
     }
-    bool before = zb < za - 0.5;                           // z: the px stands between the lamp and the viewer
+    bool before = false; if (u_shapes > 0) before = zb < za - 0.5;                           // z: the px stands between the lamp and the viewer
     // FRONT: px round the lamp that are its own housing: its beam stands before them, and they stop none of its light
     float sf = ex.y < -0.5 ? -1.0 - ex.y : ex.y, front = floor(sf * 0.5);
     bool seen = open && (za < 0.5 || zb > za + 1.5);       // (a lamp with a depth of its own lights the air behind it)
     float sc = seen || (air > 0.5 && front > 0.5) ? (sf - 2.0 * front) * u_scat.x : 0.0;
     if (!lands && sc <= 0.0) continue;
-    if (stepped && sc > 0.0) {
+    if (u_scat.x > 0.0) if (stepped && sc > 0.0) {
       g_grain = grain; g_order = order;
       if (front > 0.5) { vec2 at = floor(p - lp.xy); g_grain = airGrain(at); g_order = bayer4(ivec2(at)); }   // (a lamp on a body: it rides with it)
     }
     g_ray.x = -1.0;
     vec2 pm = before ? p : p - g_mid;                      // (what stands before the lamp is lit at its edges: px by px)
     vec2 d = lp.xy - pm, tip = -d, q = lp.xy;              // d: to where the light comes from · tip: from the tip of a spot's cone to the px
-    if (col.a > 2.5) {
+    if (u_shapes > 0) if (col.a > 2.5) {
       vec2 hx = u_ptShape[i].xy, dn = d + hx * clamp(-dot(d, hx) / dot(hx, hx), -1.0, 1.0);     // to the tube's nearest point
       float eb = before ? edgeTo(p, dn / max(length(dn), 1.0), zb) : -1.0;
       vec3 spec = g_spec, tl = tubeLight(i, pm, n, solid, lp, col.rgb, u_ptShape[i].xyz, uMin, sc, front, seen, eb);
       if (lands) { sum += tl; if (eb > 0.0) g_edge += tl * eb; } else g_spec = spec;
       continue;
     }
-    bool spot = col.a > 1.5;
-    if (spot && ex.x > 0.0) {
+    bool spot = false; if (u_shapes > 0) spot = col.a > 1.5;
+    if (u_shapes > 0) if (spot && ex.x > 0.0) {
       // WIDE: the tip lies ex.x px behind the glass, and the glass across the axis with the lamp's place in its middle. The light
       // of a px leaves it where the ray from the tip does; behind the glass there is none
       float al = dot(tip, u_ptShape[i].xy);
@@ -571,7 +573,8 @@ vec3 pointLight(vec2 p, vec2 n, bool solid, bool carrier, float zb, bool lit, fl
     // distance in the pool's own shape (aspect = height / width); on a floor by its slant, and up to the lamp
     float de = length(vec3(d.x, d.y / ((spot ? 1.0 : ex.x) * flat_), up));
     if (de >= lp.w) continue;
-    float ray = 1.0, cut = spot ? spotLevel(ex.w, u_ptShape[i], tip, length(tip), lp.w, ray) : 1.0;
+    float ray = 1.0, cut = 1.0;
+    if (u_shapes > 0) if (spot) cut = spotLevel(ex.w, u_ptShape[i], tip, length(tip), lp.w, ray);
     sc *= ray;
     if (sc <= 0.0 && (cut <= 0.0 || !lands)) continue;
     float u;
@@ -597,24 +600,24 @@ vec3 pointLight(vec2 p, vec2 n, bool solid, bool carrier, float zb, bool lit, fl
       if (dn.z < 0.0) nn *= mix(1.0, smoothstep(0.0, 0.6, facing), sky);     // (a pitched roof over a lantern)
     }
     float eb = 0.0;
-    if (before) { vec2 to = d / max(dist, 1.0); eb = edgeTo(p, to, zb); nn = max(backLit(n, to), eb); }
+    if (u_shapes > 0) if (before) { vec2 to = d / max(dist, 1.0); eb = edgeTo(p, to, zb); nn = max(backLit(n, to), eb); }
     if (g_thin > 0.0) nn = max(nn, g_thin * (before ? 1.5 : dist > 1.0 ? 1.0 + nk * abs(dot(n, d)) / dist : 1.0));
     u *= nn;
     // on a floor the bounce of a lamp goes where its light goes: smooth, out to the lamp's reach, none on a side turned away
     float bo = onFloor && lands && col.a < 1.5 ? u_ptShape[i].x : 0.0;
-    if (bo > 0.0) {
+    if (u_floor.x > 0.5) if (bo > 0.0) {
       vec3 to = vec3(d.x + ahead.x, (d.y + ahead.y) / flat_, up);
       float w = 1.0 - de * de / (lp.w * lp.w);
       bo *= w * w / max(de, u_ptShape[i].y) * smoothstep(-0.35, 0.0, dot(look, to) / max(length(to), 1.0));
     }
     if (u < uMin && sc <= 0.0 && bo < 0.002) continue;
     // (a face turned from the lamp has its own body in the way, however low that is)
-    if (onFloor && col.a < 1.5 && dot(n, dn.xy) + sqrt(max(1.0 - dot(n, n), 0.0)) * up > 0.0) g_ray = vec2(rise, ex.w - rise);
+    if (u_floor.x > 0.5) if (col.a < 1.5 && dot(n, dn.xy) + sqrt(max(1.0 - dot(n, n), 0.0)) * up > 0.0) g_ray = vec2(rise, ex.w - rise);
     vec2 dq = d;                                           // the march: to the light, or as far as its housing
     float run = dist;
     if (front > 0.5) { run -= front; dq *= max(run, 0.0) / dist; q = pm + dq; }
     float vis = run > 0.0 ? pointVis(p, q, run, solid) : 1.0;
-    if (u_misc.y > 0.0 && col.a > 0.0 && run > 0.0) {
+    if (u_misc.y > 0.0) if (col.a > 0.0 && run > 0.0) {
       // penumbra: two more rays to the light's edges (± penumbra × distance, across the ray): the shadow of a solid
       // gets a half-tone band that widens with its distance from the receiver instead of a stepped hard wedge
       vec2 pr = vec2(-dq.y, dq.x) * u_misc.y;
@@ -622,11 +625,11 @@ vec3 pointLight(vec2 p, vec2 n, bool solid, bool carrier, float zb, bool lit, fl
     }
     if (bo > 0.0) g_bounce += col.rgb * (bo * vis);
     // (a px in the air has no body of its own: what the march let through is what the air in front of it gets)
-    if (sc > 0.0) { scatterAir(i, col.rgb * sc, airFall(de, lp) * vis, col.a); if (!lands || u < uMin || cut <= 0.0) continue; }
+    if (u_scat.x > 0.0) if (sc > 0.0) { scatterAir(i, col.rgb * sc, airFall(de, lp) * vis, col.a); if (!lands || u < uMin || cut <= 0.0) continue; }
     if (u < uMin) continue;                                // (it came this far for its bounce)
     u *= vis;
     // gloss: the lamp's own colour where the surface mirrors it toward the viewer (never a spark on its carrier)
-    if (g_gloss > 0.0 && !before && !(col.a < 0.0 && carrier)) g_spec += col.rgb * (vis * cut * glossLevel(n, vec3(d, max(abs(lp.z), 1.0))) * (col.a == 0.0 ? g_poolK : 1.0));
+    if (u_matK.x > 0.5) if (g_gloss > 0.0 && !before && !(col.a < 0.0 && carrier)) g_spec += col.rgb * (vis * cut * glossLevel(n, vec3(d, max(abs(lp.z), 1.0))) * (col.a == 0.0 ? g_poolK : 1.0));
     float v = pointValue(u);
     if (col.a < 0.0 && carrier) v *= u_ptQ.z;
     if (col.a > 0.0) {
@@ -669,6 +672,8 @@ vec3 pointLight(vec2 p, vec2 n, bool solid, bool carrier, float zb, bool lit, fl
  * plane, the play plane, and scrolls with it: it is seen in front of every px farther than u_scat.w that is no solid, the
  * back wall, the layers behind it and the sky alike. It is added last, over their haze, and changes no light of theirs.
  * Solids cut wedges into it: it takes the surface term's own march.
+ * WHAT IS OFF: a condition on a uniform that `fixed` can make a constant stands in an `if` of its own, `if (u_fog.w > 0.0) if (f > 0.0)`:
+ * joined with && some compilers keep the dead part.
  */
 export const COMPOSITE_FS = /* glsl */`${HEADER}
 ${HDR_FLAG}
@@ -764,7 +769,6 @@ uniform sampler2D u_lampTex;        // env.lamps: what they give the px of each 
 uniform sampler2D u_still;          // u_aux as the painted layers left it, before anything that moves was drawn (gbuffer.js still); u_aux itself without rim.plane
 uniform vec4 u_lampBand[MAX_CLS];   // per scroll class: xy = first layer px of its band, z = the band's row in the map, w = rows (0 = no lamps)
 uniform float u_lampK;              // the map's scale (0 = none)
-uniform vec4 u_matK;        // x = 1 while materials or ao are in use, y = occlusion.fill, z = occlusion.key, w = luminance the gloss stops under (0 = none)
 uniform vec4 u_unlit;       // undo of the grade for an unlit px: x = 1 / contrast, yzw = 1 / (exposure × tint)
 uniform int u_mode;
 out vec4 o;
@@ -846,7 +850,7 @@ vec3 okTo(vec3 q) {
 // Only added (levels 0 … n), an amber lamp's light over a dark blue makes a brown before it makes a glow: so where it is faint against c
 // it takes on c's own hue (its brightness unchanged), where it is strong its own.
 vec3 airOver(vec3 c) {
-  if (g_airT.y > 0.0) {
+  if (u_scat.x > 0.0) if (g_airT.y > 0.0) {
     vec3 q = okOf(c);
     float y = luma(c), shown = g_airT.x / (g_airT.x + 0.7 * y * (1.0 + 4.0 * y)), core = g_airS > 1.0 ? 1.0 : 0.0, s = (g_airS - core) * smoothstep(0.1, 0.5, shown);
     vec4 k = core > 0.5 ? vec4(${[1].flatMap((s) => [AIR_STEPS.tone[s], AIR_STEPS.behind[s], AIR_STEPS.least[s], AIR_STEPS.most[s]]).map(f3).join(', ')}) : vec4(${[0].flatMap((s) => [AIR_STEPS.tone[s], AIR_STEPS.behind[s], AIR_STEPS.least[s], AIR_STEPS.most[s]]).map(f3).join(', ')});
@@ -1086,7 +1090,7 @@ void main() {
     }
   }
   // (an unlit material wins over the framing band: its own tone, not the band's)
-  if (u_frame.a > 0.0 && z < u_frame.a) if (!munlit) {      // framing band: one fixed tone (env.frame, nearer than its z)
+  if (u_frame.a > 0.0) if (z < u_frame.a) if (!munlit) {      // framing band: one fixed tone (env.frame, nearer than its z)
     vec3 fc = u_frame.rgb, fr = vec3(0.0);
     if (u_rimCol.a > 0.5 && mrim) { fr = rimLight(px, z); fc = rimAdd(fc, albedo, fr); }   // env.rim: the edge of the flat band that faces the light
     // a rim-LINE px is never dithered, on the flat frame as on the play plane (alpha 1 = the grade leaves it alone)
@@ -1100,7 +1104,7 @@ void main() {
   bool behind = z > Z_BEHIND;                               // background layers
   // darkness of the PLACE: play plane and foreground only, read at the pixel's world position
   float dk = 0.0;
-  if (u_dark.w > 0.5 && !behind) {
+  if (u_dark.w > 0.5) if (!behind) {
     dk = u_dark.x * textureLod(u_darkMap, (world + 0.5 - u_darkRect.xy) * u_darkRect.zw, 0.0).r;
     g_poolK = smoothstep(0.05, 0.30, dk);
   }
@@ -1113,7 +1117,7 @@ void main() {
   bool actor = zb >= ZB_ACTOR_MIN && zb <= ZB_ACTOR_MAX;
   float beams = u_scat.x > 0.0 ? (zb > u_scat.w ? 2.0 : 1.0) : 0.0;     // (1: a nearer px has them where it is a lamp's housing)
   if (u_ptCount > 0 && (beams > 1.5 || !behind)) {
-    if (beams > 0.5 && u_scat.y < -0.5) { g_grain = airGrain(world); g_order = bayer4(ivec2(world)); }
+    if (u_scat.x > 0.0) if (beams > 0.5 && u_scat.y < -0.5) { g_grain = airGrain(world); g_order = bayer4(ivec2(world)); }
     if (u_ptW.x > 0.0 || u_ptW.y > 0.0) {
       vec2 wq = (world - g_mid) * u_ptW.w;
       g_wob = 0.62 * vnoise(wq) + 0.38 * vnoise(wq * 2.3 + 31.7) - 0.5;
@@ -1124,7 +1128,7 @@ void main() {
 
   if (zb > 254.5) {                                         // sky: unlit backdrop + air light
     vec3 skyC = albedo;
-    if (u_skyA.a > 0.5 && !munlit && mheld == 0) {
+    if (u_skyA.a > 0.5) if (!munlit && mheld == 0) {
       // the well in flat levels: the sky pass's own expression at the pixel's home view, elliptical, resolved to
       // u_skyA.a levels whose edges are an ordered dither in the sky's own layer
       vec2 v = hv + 0.5;
@@ -1186,7 +1190,7 @@ void main() {
   // less (its face share × nz) — high suns light tops and ledges, faces stay in half light (face 1 = 1 + wrap·N·L)
   float face = u_sun.w < 0.999 ? mix(1.0, sqrt(max(1.0 - nl, 0.0)), 1.0 - u_sun.w) * u_sun.w : 1.0;
   vec2 toSun = u_sun.xy;
-  if (behind && u_sunAt.z > 0.5) {                          // the sun stands in the picture: the px's own way to it (home view: rigid)
+  if (u_sunAt.z > 0.5) if (behind) {                          // the sun stands in the picture: the px's own way to it (home view: rigid)
     vec2 d = u_sunAt.xy - hv - 0.5; float d2 = dot(d, d);
     toSun = d * inversesqrt(max(d2, 1.0)); sunVis /= 1.0 + d2 * u_sunAt.w;
   }
@@ -1199,7 +1203,7 @@ void main() {
   vec3 gi = giConst ? u_giFar.rgb / max(u_gi.x, 1.0e-4) : giFetch(uv - g_mid * u_invBuf);
   // darkness map: the GI was traced with ONE sky scale for the scene; give this pixel the skylight of its own place
   // (alpha: the scene's share of the GI, below 1 where the marks of effects shine; their light is no skylight)
-  if (u_dark.w > 0.5 && !giConst) gi += min(gi * textureLod(u_giTex, uv, 0.0).a, u_giSky) * ((1.0 - dk) / max(u_dark.z, 1.0e-3) - 1.0);
+  if (u_dark.w > 0.5) if (!giConst) gi += min(gi * textureLod(u_giTex, uv, 0.0).a, u_giSky) * ((1.0 - dk) / max(u_dark.z, 1.0e-3) - 1.0);
   float giD = z <= Z_WALL ? 1.0 : exp(-(z - Z_WALL) * u_gi.y * 3.0);
   float giN = 1.0;
   if (!giConst && nl > 0.001 && u_gi.z > 0.0) {
@@ -1224,11 +1228,11 @@ void main() {
 
   if (u_light.z > 0.5) L = bandLight(L, u_light.z, bayer4(ivec2(lp)));
   // actors keep a least light: the tones of a character survive in a dark scene
-  if (u_actor.a > 0.5 && actor) L = max(L, u_actor.rgb);
+  if (u_actor.a > 0.5) if (actor) L = max(L, u_actor.rgb);
 
   // the lamps' surface light as this px takes it
   if (!behind) { float k = fgW * aoKey * mlamps; ptL *= k; g_spec *= k; g_edge *= k; }
-  if (u_lampK > 0.0 && behind) {                            // the lamps of the px's own layer: read at its layer px, so rigid
+  if (u_lampK > 0.0) if (behind) {                            // the lamps of the px's own layer: read at its layer px, so rigid
     vec4 lb = u_lampBand[cls];
     ivec2 lt = ivec2(lp - lb.xy);
     if (lt.x >= 0 && lt.y >= 0 && lt.y < int(lb.w) && lt.x < textureSize(u_lampTex, 0).x) {
@@ -1252,9 +1256,9 @@ void main() {
   // pool runs clean through them. No cap and no toe: the ramp has its own ends. What follows (glow, gloss, rim, haze, veils) lies over
   // the tone, and the grade shows the step nearest to it in lightness, on the ramp the colour of the light asks for: which, 0 … 2.
   float which = 0.0;
-  if (mheld > 0) lit = onRamp(albedo, L + ptL, mheld, which);
+  if (u_matK.x > 0.5) if (mheld > 0) lit = onRamp(albedo, L + ptL, mheld, which);
   // toe: nothing lit sinks under env.toe (see the header)
-  if (u_toe.a > 0.5 && mheld == 0) {
+  if (u_toe.a > 0.5) if (mheld == 0) {
     float tl = max(max(u_toe.r, u_toe.g), u_toe.b), ml = max(max(lit.r, lit.g), lit.b);
     // u_toe.a = 1: soft maximum (the darks all land ON the toe). u_toe.a = 1 + K (K ≥ 1.5): the lift fades as
     // e^(−l / (K·toe)) — slope 1 − 1/K at black, so tones darker than the toe keep most of their separation.
@@ -1264,7 +1268,7 @@ void main() {
   }
   lit += albedo * (aux.g * 4.0 * u_light.y);
   // transl: light through the px (the key its front does not get; the area glow of its own layer position)
-  if (mrow.z > 0.0) {
+  if (u_matK.x > 0.5) if (mrow.z > 0.0) {
     vec3 thr = sunK * clamp(1.0 - sunN, 0.0, 1.0);
     if (u_areaCount > 0) thr += areaGlow(lp, cls, vec3(1.0), zb);
     lit += albedo * thr * mrow.z;
@@ -1272,7 +1276,7 @@ void main() {
   // the edge of a body before a lamp: light that comes round it, whatever its paint (a dark outline shows it too)
   lit += g_edge * 0.12;
   // gloss: the light's own colour in flat levels, under the bloom threshold
-  if (mrow.y > 0.0) {
+  if (u_matK.x > 0.5) if (mrow.y > 0.0) {
     vec3 sp = g_spec + sunK * glossLevel(n, vec3(toSun, 1.0));
     if (max(max(sp.r, sp.g), sp.b) > 0.0) {
       vec3 v = lit + sp * mrow.y;
@@ -1282,7 +1286,7 @@ void main() {
   }
   // env.rim: light from behind on the silhouette edge that faces it (play plane and foreground only)
   vec3 rimL = vec3(0.0);
-  if (u_rimCol.a > 0.5 && !behind && !munlit && mrim) { rimL = rimLight(px, z); lit = rimAdd(lit, albedo, rimL); }
+  if (u_rimCol.a > 0.5) if (!behind && !munlit && mrim) { rimL = rimLight(px, z); lit = rimAdd(lit, albedo, rimL); }
   // unlit: the albedo is the final tone (the grade undone); nothing above reaches it
   if (munlit) lit = unlitTone(alb.rgb);
   // the line is never dithered (a seam between two palette entries would dot it)
@@ -1296,7 +1300,7 @@ void main() {
   if (fogBand && u_fogLK[li].x > 0.5) f = u_fogLK[li].x > 1.5 ? u_fogLK[li].y : 1.0 - exp(-2.0 * u_fogLK[li].y * d * d);
   // height: at the pixel's home world y when rigid (the world row it sits behind when it crosses the centre)
   if (u_fog.z != 0.0) f *= exp(-u_fog.z * max((u_fog2.x - (rigid ? hv.y + homeCam.y : world.y)) * u_fog2.y, 0.0));
-  if (u_fog.w > 0.0 && f > 0.0) {
+  if (u_fog.w > 0.0) if (f > 0.0) {
     // the pixel's own layer space: mist bands move with the layer they fog, not with the play plane
     vec2 wp = rigid ? floor(lp * 0.5) : floor(((gl_FragCoord.xy - 1.5) + floor(u_camera * parallaxOf(z))) * 0.5);   // 2×2 layer blocks
     // (it stands still: a drifting quantised field re-forms its bands. Mist that moves is a thing of the scene: lobes/lie.js)
@@ -1306,7 +1310,7 @@ void main() {
   }
   if (u_toe2.z > 0.0 && behind) f *= 1.0 - clamp(aux.g * 4.0 * u_toe2.z, 0.0, 1.0);   // a far emitter's own glow reaches through the haze
   // fog.keepShade: a px in baked key shade takes less of the haze (the dark end of a far plane survives a day haze)
-  if (u_misc.w > 0.0 && shade > 0.0) f *= 1.0 - u_misc.w * shade;
+  if (u_misc.w > 0.0) if (shade > 0.0) f *= 1.0 - u_misc.w * shade;
   vec3 fogCol = mix(u_fogNear, u_fogFar, d);
   if (fogBand && u_fogL[li].a > 0.5) fogCol = u_fogL[li].rgb;
   // fog.hue: the haze takes on the material's own hue (its luma unchanged), so a warm far mass in bright daylight stays
@@ -1315,7 +1319,7 @@ void main() {
   vec3 c = mix(lit, fogCol, f);
   // fog.form: the fog veils the body but keeps this share of the key's modelling (lit ledges, shaded flanks) — a
   // function of the pixel's own normal and depth, so it stays rigid
-  if (u_far.w > 0.0 && f > 0.0 && !munlit) c = max(c + albedo * sunMod * (f * u_far.w), vec3(0.0));
+  if (u_far.w > 0.0) if (f > 0.0 && !munlit) c = max(c + albedo * sunMod * (f * u_far.w), vec3(0.0));
 
   // ---- shafts live between zNear..zFar: the play plane occludes them, far layers are washed
   float shW = smoothstep(u_shaft.x, u_shaft.y, z);
@@ -1323,7 +1327,7 @@ void main() {
   // sun.farShadowAir: shafts and sun pools do not undo a baked shade
   float through = u_misc.z < 1.0 && shade > 0.0 ? mix(1.0, u_misc.z, shade) : 1.0;
   vec3 air = hazeOver(c, shafts * (shW * through));
-  if (u_areaCount > 0 && z >= Z_AIR) air += areaGlow(lp, cls, min(albedo * 4.0, vec3(2.0)), zb) * through;
+  if (u_areaCount > 0) if (z >= Z_AIR) air += areaGlow(lp, cls, min(albedo * 4.0, vec3(2.0)), zb) * through;
   c += air;
   c += airOver(c); air += g_airT.x > 0.0 ? airOver(vec3(0.0)) : g_air;   // (the beams stand in front of the layer, shade and all)
 

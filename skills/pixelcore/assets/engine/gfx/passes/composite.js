@@ -265,17 +265,33 @@ const DROP_W = 0.25;
 const IMPORTANT_KEY = -8192;
 
 /**
+ * createRenderer({ fixed }): uniforms that never change in a project, written into the program as constants. The compiler sees what
+ * is off and drops it: on a phone this program can take seconds to compile. What is sent to such a uniform later is ignored.
+ * @param {string} source @param {Record<string, readonly number[]>} fixed   the uniform's name (without `u_`) → its numbers
+ */
+export function withFixed(source, fixed) {
+  for (const [name, values] of Object.entries(fixed)) {
+    const found = new RegExp(`^uniform (int|float|vec[234]) u_${name};`, 'm').exec(source);
+    if (!found) throw new Error(`[composite] no uniform u_${name} to fix`);
+    const type = found[1], list = values.map((v) => (type !== 'int' && Number.isInteger(v) ? `${v}.0` : String(v))).join(', ');
+    source = source.replace(found[0], `const ${type} u_${name} = ${type === 'int' || type === 'float' ? list : `${type}(${list})`};`);
+  }
+  return source;
+}
+
+/**
  * @param {WebGL2RenderingContext} gl
  * @param {import('../gl.js').GLCaps} caps
  * @param {{ width: number, height: number }} size   BUF size
+ * @param {Record<string, readonly number[]>} [fixed]   see withFixed
  */
-export function createCompositePass(gl, caps, size) {
+export function createCompositePass(gl, caps, size, fixed = {}) {
   const W = size.width, H = size.height;
   const fmt = { ...hdrFormat(gl, caps), filter: gl.NEAREST };
   const target = createTarget(gl, { width: W, height: H, attachments: [fmt] });
   /** second HDR target for debug views, so the frame's hdr stays intact for capture() */
   const scratch = createTarget(gl, { width: W, height: H, attachments: [fmt] });
-  const prog = createProgram(gl, FULLSCREEN_VS, hdrFlags(COMPOSITE_FS, caps), 'composite');
+  const prog = createProgram(gl, FULLSCREEN_VS, withFixed(hdrFlags(COMPOSITE_FS, caps), fixed), 'composite');
   const L = prog.loc;
   gl.useProgram(prog.program);
   gl.uniform1i(L.u_albedo, 0);
@@ -638,6 +654,7 @@ export function createCompositePass(gl, caps, size) {
   function lampSettings(P, E) {
     const lv = E.ptV, k = E.pt[0];                       // step values × k
     ptV[0] = lv[0] * k; ptV[1] = lv[1] * k; ptV[2] = lv[2] * k;
+    gl.uniform1i(P.u_shapes, 1);                         // every kind of lamp, unless `fixed` says otherwise
     gl.uniform3fv(P.u_ptT, E.ptT); gl.uniform3fv(P.u_ptV, ptV); gl.uniform4fv(P.u_ptOpt, E.ptOpt); gl.uniform4fv(P.u_ptQ, E.ptQ);
     gl.uniform3fv(P.u_ptNear, E.ptNear); gl.uniform2fv(P.u_ptN, E.ptN); gl.uniform4fv(P.u_ptDith, E.ptDith); gl.uniform4fv(P.u_ptW, E.ptW);
   }

@@ -138,6 +138,7 @@ export const getLightPass = (slot) => PASS_REGISTRY[slot] ?? null;
  * @property {import('./depth.js').DepthModel | Record<string, { z: number, parallax?: number }>} [depth]
  *                                   depth model (depth.js createDepthModel) or band definitions; default DEPTH
  * @property {Partial<Record<LightPassSlot, LightPassFactory|false|null>>} [passes]  per-slot factory overrides
+ * @property {Record<string, readonly number[]>} [fixed]  composite uniforms that never change, by name without u_: they become constants, and the compiler drops what they switch off (composite.js withFixed)
  * @property {boolean|string|string[]} [nopasses]  true = disable every light pass; or a list, e.g. 'gi,bloom'
  * @property {'high'|'med'|'low'} [quality]   light quality tier; default 'high' (AUTO is opt-in: r.setAutoQuality)
  * @property {number} [scale]        force the present scale (0/undefined = largest integer that fits)
@@ -682,7 +683,7 @@ export function resolveEnv(env, E, ctx, W, H) {
   E.screen[2] = ch ? Math.min(8, Math.max(0, Math.round(num(ch.px, 1)))) : 0; E.screen[3] = Math.min(0.95, Math.max(0, num(ch && ch.edge, 0.6)));
   E.scan[0] = ln ? Math.min(1, Math.max(0.01, num(ln.dim, 0.7))) : 0;
 }
-const OPTIONS = takes('createRenderer', 'width height depth passes nopasses quality:high|med|low scale autoResize subpixel profile gpuTiming debugGL guard skyMap shaftMarch letterbox', '',
+const OPTIONS = takes('createRenderer', 'width height depth passes nopasses quality:high|med|low scale autoResize subpixel profile gpuTiming debugGL guard skyMap shaftMarch letterbox fixed', '',
   { passes: 'sun gi shafts bloom' });
 const PRELOAD_OPTIONS = takes('r.preloadPalette', 'async sliceMs');
 const CALIBRATE_OPTIONS = takes('r.calibrate', 'budgetMs frames gapMs tiers:high|med|low apply auto measure');
@@ -1456,7 +1457,7 @@ export function createRenderer(canvas, opts = {}) {
     skyMap = null;
     try { skyMap = createSkyMap(gl, caps, bufSize, { pad: PAD }); } catch (e) { console.warn('[renderer] sky map unavailable — the GI pass traces the sky per frame.', e); }
     skyEpochSeen = -1; skyN = 0; skyCur = 0; skyFirst = false; skyPart = false; skyDirty[4] = 0; ctx.skyMap = null;
-    composite = createCompositePass(gl, caps, bufSize);
+    composite = createCompositePass(gl, caps, bufSize, opts.fixed);
     grade = createGradePass(gl, caps, bufSize);
     present = createPresentPass(gl, { width: W, height: H }, bufSize);
     capTarget = /** @type {any} */ (null);   // capture() makes it on first use (an app that never captures saves the memory)
