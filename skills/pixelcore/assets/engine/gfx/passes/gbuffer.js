@@ -566,9 +566,10 @@ export function createGBufferPass(gl, caps, size) {
    * Re-upload one rectangle of a layer from its CPU arrays (the ones given to setLayers, already
    * modified by the caller). Coordinates are layer texels.
    * @param {string} name @param {number} x @param {number} y @param {number} w @param {number} h
+   * @param {boolean} [colours] only colours changed, of px that neither block nor give light: nothing else is uploaded or read again
    * @returns {boolean} false when the layer is unknown or its CPU arrays were released
    */
-  function updateLayerRect(name, x, y, w, h) {
+  function updateLayerRect(name, x, y, w, h, colours = false) {
     const l = planeOf(name);
     if (!l) {
       // a name that is not in the set: said once. The usual cause is a layer with no pixels at bake time, which
@@ -586,24 +587,26 @@ export function createGBufferPass(gl, caps, size) {
     const x1 = Math.min(l.w, Math.ceil(x + w)), y1 = Math.min(l.h, Math.ceil(y + h));
     if (x1 <= x0 || y1 <= y0) return true;
     l.rev = ++bakedStamp;
-    words(l);
-    if (l.light.touch(x0, y0, x1, y1, l.aux32, l.rgba32) || (l.light.moved && overLight(l, x0, y0, x1, y1))) lightStamp++;
-    else if (l.light.moved) noteMoved(l, x0, y0, x1, y1);
     let other = false;
-    // refresh the flags of the touched cells; a cell that was empty and is not any more gets its own chunk
-    const u = auxWords(s.aux, l.w * l.h);
-    for (let r = Math.floor(y0 / CELL); r <= Math.floor((y1 - 1) / CELL); r++) {
-      for (let c = Math.floor(x0 / CELL); c <= Math.floor((x1 - 1) / CELL); c++) {
-        const i = r * l.cols + c, had = l.cells[i] & 4;
-        const cx = c * CELL, cy = r * CELL, cw = Math.min(l.w, cx + CELL) - cx, ch = Math.min(l.h, cy + CELL) - cy;
-        const f = u ? cellFilled(u, l.w, cx, cy, cx + cw, cy + ch) : 1;
-        l.cells[i] = f | had;                               // (the emissive flag is read again when needed)
-        if (!had && (f & 1)) {
-          /** @type {Chunk} */ const chunk = { tex: null, aux: null, cx, cy, cw, ch };
-          uploadChunk(l, chunk, null); other = true;
-          l.chunks.push(chunk);
-          l.cells[i] |= 4;
-          stats.chunks++; stats.bytes += cw * ch * 8;
+    if (!colours) {
+      words(l);
+      if (l.light.touch(x0, y0, x1, y1, l.aux32, l.rgba32) || (l.light.moved && overLight(l, x0, y0, x1, y1))) lightStamp++;
+      else if (l.light.moved) noteMoved(l, x0, y0, x1, y1);
+      // refresh the flags of the touched cells; a cell that was empty and is not any more gets its own chunk
+      const u = auxWords(s.aux, l.w * l.h);
+      for (let r = Math.floor(y0 / CELL); r <= Math.floor((y1 - 1) / CELL); r++) {
+        for (let c = Math.floor(x0 / CELL); c <= Math.floor((x1 - 1) / CELL); c++) {
+          const i = r * l.cols + c, had = l.cells[i] & 4;
+          const cx = c * CELL, cy = r * CELL, cw = Math.min(l.w, cx + CELL) - cx, ch = Math.min(l.h, cy + CELL) - cy;
+          const f = u ? cellFilled(u, l.w, cx, cy, cx + cw, cy + ch) : 1;
+          l.cells[i] = f | had;                               // (the emissive flag is read again when needed)
+          if (!had && (f & 1)) {
+            /** @type {Chunk} */ const chunk = { tex: null, aux: null, cx, cy, cw, ch };
+            uploadChunk(l, chunk, null); other = true;
+            l.chunks.push(chunk);
+            l.cells[i] |= 4;
+            stats.chunks++; stats.bytes += cw * ch * 8;
+          }
         }
       }
     }
@@ -617,6 +620,7 @@ export function createGBufferPass(gl, caps, size) {
       gl.pixelStorei(gl.UNPACK_SKIP_ROWS, ay);
       gl.bindTexture(gl.TEXTURE_2D, c.tex);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, ax - c.cx, ay - c.cy, bx - ax, by - ay, gl.RGBA, gl.UNSIGNED_BYTE, s.albedo);
+      if (colours) continue;
       gl.bindTexture(gl.TEXTURE_2D, c.aux);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, ax - c.cx, ay - c.cy, bx - ax, by - ay, gl.RGBA, gl.UNSIGNED_BYTE, s.aux);
       const sm = /** @type {any} */ (s).mat;
