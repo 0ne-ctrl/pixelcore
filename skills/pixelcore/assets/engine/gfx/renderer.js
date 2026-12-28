@@ -2281,10 +2281,17 @@ export function createRenderer(canvas, opts = {}) {
      * @param {boolean} [solids] false = no occluder byte and no depth of a solid px changed (a plant, a stain, running water): the sky map
      *   stays as it is. The shadow mask sees for itself: it follows in full where a solid changed, and where only depths
      *   did it takes those over, which costs next to nothing
+     * @param {boolean} [colours] true = only colours changed, of px that neither block nor give light (a painted sky, moving water): no
+     *   depth, normal, emissive, occluder or material byte. Nothing but the colours is uploaded then, and neither the shadow mask, the sky
+     *   map nor the light scene is asked what became of them
      * @returns {boolean} false if the layer is unknown or its arrays were released
      */
-    updateLayerRect(name, x, y, w, h, solids = true) {
+    updateLayerRect(name, x, y, w, h, solids = true, colours = false) {
       if (lost) return false;
+      if (colours) {
+        layerEpoch++; castNotes++;                              // (an edit the shadow mask knows of, with no rectangle to follow)
+        return gbuffer.updateLayerRect(name, x, y, w, h, true);
+      }
       castNote(name, x, y, w, h);                               // the shadow mask follows by rectangle
       const pl = playLayer();
       if (solids && pl && pl.name === name) skyTouch(x, y, w, h);   // the sky map re-bakes once the edits stop
