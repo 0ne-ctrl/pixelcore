@@ -53,8 +53,14 @@
 //     not under a flash or a coloured vignette of half or more: there the px is of their colour.
 //   * env.screen (the view as a camera or a tube shows it, in screen px; present.js says what each does) and r.flash
 //     'camera': colour split before the exposure, vignette on the light after it, flash on the sRGB colour before the snap.
+//   * WASH (r.setWash; off by default): the picture is drained of its colours and gets them back where SPOTS lie. A px has a
+//     level 0 … 1: the picture's own, or that of the strongest spot over it. Colours near wash.hue come back first (whole at
+//     level 0.5), the opposite ones last (from 0.5 on). Emissive px keep the share wash.glow of their colour at any level.
+//     The edge of a spot is ragged like water colour on paper, in world px, and resolved in four flat steps with an ordered
+//     seam. A spot with `light` shines along its edge and over-saturates it: a front that passes. After the grade, before
+//     the vignette's colour, the flash and the snap.
 
-import { HEADER, SRGB, OKLAB_L, BAYER, HDR_FLAG, LUT_ENTRY, SCROLL_CLASS } from './common.glsl.js';
+import { HEADER, SRGB, OKLAB_L, BAYER, HDR_FLAG, LUT_ENTRY, NOISE, SCROLL_CLASS } from './common.glsl.js';
 import { RAMP_STEPS } from '../palette.js';
 
 /** r.lens(): how many a frame may hold, and the floats of each (x, y in buffer px, a, b · kind 0 ring, 1 disc, 2 wave,
@@ -62,11 +68,15 @@ import { RAMP_STEPS } from '../palette.js';
  *  wavelength px (ring: height / width), seed) */
 export const LENS_MAX = 8, LENS_STRIDE = 12;
 
+/** r.setWash(): how many spots, and the floats of each (centre in buffer px, radius px, level · light, px its edge wanders, unused ×2) */
+export const WASH_MAX = 4, WASH_STRIDE = 8;
+
 export const GRADE_FS = /* glsl */`${HEADER}
 ${HDR_FLAG}
 ${SRGB}
 ${BAYER}
 ${LUT_ENTRY}
+${NOISE}
 ${SCROLL_CLASS}
 uniform sampler2D u_hdr;
 uniform sampler2D u_bloom;
@@ -97,7 +107,38 @@ uniform vec4 u_window;       // what the screen shows of the view (the punch-in)
 uniform vec4 u_vig;          // the vignette: centre in view px, 1 / its radius along x and y
 uniform vec4 u_vigCol;       // the colour it gives the px to: linear rgb, 1 when it is not black
 uniform vec4 u_flash;        // r.flash 'camera': sRGB colour × its share, share of the picture that stays (1 = no flash)
+uniform int u_washN;         // r.setWash: its spots, −1 = off
+uniform vec4 u_wash;         // level where no spot lies, share of its colour an emissive px keeps, px of a spot's seam, px its light reaches
+uniform vec2 u_washO;        // world px of buffer px 0
+uniform vec3 u_washTint;     // what grey turns to
+uniform vec3 u_washHue;      // the hue that comes back first: its way from grey in sRGB, length 1
+uniform vec3 u_washLight;    // the light of a front
+uniform vec4 u_washAt[${WASH_MAX * 2}];
 out vec4 o;
+
+// WASH. The px P of sRGB colour s and emissive byte e (0 … 1).
+vec3 washed(vec3 s, ivec2 P, float e) {
+  float lv = u_wash.x, lit = 0.0;
+  ivec2 w = P + ivec2(u_washO);
+  for (int i = 0; i < ${WASH_MAX}; i++) {
+    if (i >= u_washN) break;
+    vec4 A = u_washAt[i * 2], B = u_washAt[i * 2 + 1];
+    float d = A.z - length(vec2(P) - A.xy);                // px inside its edge
+    if (d < -B.y - u_wash.z - u_wash.w) continue;
+    if (B.y > 0.0 && d < B.y + u_wash.z + u_wash.w) d += B.y * (1.3 * vnoise(vec2(w) / 29.0) + 0.7 * vnoise(vec2(w) / 11.0) - 1.0);
+    float t = clamp(d / u_wash.z + 0.5, 0.0, 1.0);
+    lv = max(lv, mix(u_wash.x, A.w, min(floor(t * 4.0 + bayer4(w)), 4.0) * 0.25));
+    lit = max(lit, B.x * max(1.0 - abs(d) / u_wash.w, 0.0));
+  }
+  float y = luma(s);
+  vec3 c = s - y;
+  float m = length(c), near = m > 1.0e-4 ? 0.5 + 0.5 * dot(c / m, u_washHue) : 0.0;
+  float back = clamp(lv * 2.0 - 1.0 + near, 0.0, 1.0);
+  back = max(back, u_wash.y * smoothstep(0.02, 0.3, e));
+  lit = floor(lit * lit * 6.0 + bayer4(w + 2)) / 6.0;
+  s = mix(y * u_washTint, s, back * (1.0 + 0.5 * lit));
+  return clamp(s + u_washLight * lit * (0.12 + 0.88 * y), 0.0, 1.0);
+}
 
 // LENS. s = the way what lies here has moved; the px then shows what lies at P − s. Shifts of overlapping lenses add up.
 bool lensNear(ivec2 p, float z) { float zb = floor(texelFetch(u_aux, p, 0).r * 255.0 + 0.5); return zb > 0.5 && zb < z - 0.5; }
@@ -287,6 +328,7 @@ void main() {
 #endif
   vec3 s = graded(hdr.rgb + (frame || glows ? vec3(0.0) : bloom), 1.0 - taken, frame || glows || keeps ? 1.0 : u_opts.x, keeps ? 64.0 : 1.0);
   if (glows) s = clamp(s + graded(hdr.rgb + bloom, 1.0 - taken, u_opts.x, 1.0) - graded(hdr.rgb, 1.0 - taken, u_opts.x, 1.0), 0.0, 1.0);
+  if (u_washN >= 0) s = washed(s, P, texelFetch(u_aux, px, 0).g);
   // (its colour comes in as light after the grade: at a share of 1 the px is that colour, whatever the exposure)
   taken *= u_vigCol.a;
   if (taken > 0.0) s = linearToSrgb(min(srgbToLinear(s) + u_vigCol.rgb * taken, vec3(1.0)));

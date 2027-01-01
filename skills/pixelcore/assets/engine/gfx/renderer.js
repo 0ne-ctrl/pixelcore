@@ -74,6 +74,7 @@ import { createCompositePass, COMPOSITE_MODE, createLightShape, paneArea, paneRa
 import { MAX_AREAS } from './shaders/composite.glsl.js';
 import { FxBatch } from './passes/fx.js';
 import { createGradePass, SPREAD_LEVELS } from './passes/lut.js';
+import { WASH_MAX, WASH_STRIDE } from './shaders/lut.glsl.js';
 import { checkEnv, checkLight, envDrift, envSwell, ditherNotice, DITHER_MAX } from './lightenv.js';
 import { unitOf } from '../core/scale.js';
 import { often, takes } from '../core/options.js';
@@ -297,6 +298,8 @@ export function createResolvedEnv() {
     flash: f(4),                 // r.flash 'camera': sRGB colour × share, share of the picture that stays
     /** @type {Float32Array|null} r.lens() records of the frame (passes/fx.js) */ lenses: null,
     lensCount: 0, noScreen: false,
+    // r.setWash (lut.glsl.js WASH): spots in use (−1 = off); level, glow, seam, reach; world px of buffer px 0; tint, hue, light; the spots
+    washN: -1, wash: f(4), washO: f(2), washTint: f(3), washHue: f(3), washLight: f(3), washAt: f(WASH_MAX * WASH_STRIDE),
   };
 }
 
@@ -690,6 +693,8 @@ const CALIBRATE_OPTIONS = takes('r.calibrate', 'budgetMs frames gapMs tiers:high
 const BENCH_OPTIONS = takes('r.bench', 'frames rounds');
 const AUTO_QUALITY_OPTIONS = takes('r.setAutoQuality', 'floor:high|med|low ceil:high|med|low slowMs windowFrames windowMs downWindows upAfterMs');
 const FILL_AIR_OPTIONS = often(takes('r.fillAir', 'show reach grain rough hue'));
+const NO_SPOTS = Object.freeze([]);
+const WASH_OPTIONS = often(takes('r.setWash', 'level glow tint hue light seam reach spots'));
 const LENS_OPTIONS = often(takes('r.lens', 'z parallax seed edge cell squash up'));
 const DARK_MAP_OPTIONS = often(takes('r.setDarkMap', 'x y tile'));
 const LIVE_LAYER_OPTIONS = takes('r.addLiveLayer', 'x y w h z parallax draw glows casts shade keep depth mats');
@@ -761,6 +766,26 @@ export function createRenderer(canvas, opts = {}) {
   E.flash[3] = 1;
   /** r.flash 'light' of this frame: linear rgb added to the fill */ const flashFill = new Float32Array(3);
   let flashLit = false, screenFx = true;
+  /** @type {any} r.setWash */ let wash = null;
+  /** r.setWash as the grade reads it: its spots in buffer px of this frame's camera */
+  const placeWash = () => {
+    E.washN = -1;
+    if (!wash) return;
+    const spots = wash.spots || NO_SPOTS, n = Math.min(WASH_MAX, spots.length), ox = Math.floor(E.camF[0]) - 1, oy = Math.floor(E.camF[1]) - 1;
+    const tint = wash.tint, hue = wash.hue ?? 0x8060ff, light = wash.light ?? 0xffffff;
+    E.washN = n;
+    E.wash[0] = wash.level; E.wash[1] = wash.glow ?? 0.5; E.wash[2] = Math.max(1, wash.seam ?? 22); E.wash[3] = Math.max(1, wash.reach ?? 20);
+    E.washO[0] = ox; E.washO[1] = oy;
+    const r = (hue >> 16) / 255, g = ((hue >> 8) & 255) / 255, b = (hue & 255) / 255, y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const m = Math.hypot(r - y, g - y, b - y) || 1;
+    E.washHue[0] = (r - y) / m; E.washHue[1] = (g - y) / m; E.washHue[2] = (b - y) / m;
+    for (let i = 0; i < 3; i++) { E.washTint[i] = tint ? tint[i] : 1; E.washLight[i] = ((light >> (16 - 8 * i)) & 255) / 255; }
+    for (let i = 0; i < n; i++) {
+      const s = spots[i], o = i * WASH_STRIDE;
+      E.washAt[o] = s.x - ox; E.washAt[o + 1] = s.y - oy; E.washAt[o + 2] = s.r; E.washAt[o + 3] = s.level;
+      E.washAt[o + 4] = s.light ?? 0; E.washAt[o + 5] = s.ragged ?? 0;
+    }
+  };
   fx.view = { camF: E.camF, classes: () => gbuffer.classes, behind: D.behind, tol: D.tol, parallaxOf: D.parallaxOf };
   /** @type {any} */ let env = EMPTY;
   /** @type {import('./pixelbuf.js').BakedLayer[]} */ let layerSrc = [];
@@ -2496,6 +2521,22 @@ export function createRenderer(canvas, opts = {}) {
     lens(kind, x, y, a, b, amp, phase = 0, o = null) { LENS_OPTIONS(o); fx._addLens(kind, x, y, a, b, amp, phase, o); },
 
     /**
+     * DRAIN THE PICTURE OF ITS COLOURS and give them back in spots (lut.glsl.js WASH). Kept until the next call; null = off.
+     * The object is read every frame, so the caller may keep one and change its numbers.
+     *   level   0 … 1: how much colour is back where no spot lies: 0 grey, 0.5 the colours near `hue` whole and the opposite
+     *           ones still grey, 1 the picture as it is
+     *   glow    0.5: share of its colour an emissive px keeps at any level, so that lamps and signs stay readable
+     *   tint    [1, 1, 1]: what the greys are multiplied by (sRGB)
+     *   hue     0xRRGGBB: the colour that comes back first
+     *   light   0xRRGGBB: the light of a front · seam 22: px over which a spot's edge fades in · reach 20: px its light reaches
+     *   spots   at most 4 of { x, y, r, level, light, ragged }: centre in world px, radius, the level inside, how much its
+     *           edge shines (0), px by which the edge wanders (0). Where they overlap the highest level counts
+     * @param {{ level: number, glow?: number, tint?: ReadonlyArray<number>, hue?: number, light?: number, seam?: number, reach?: number,
+     *   spots?: ReadonlyArray<{ x: number, y: number, r: number, level: number, light?: number, ragged?: number }> } | null} w
+     */
+    setWash(w) { if (w) WASH_OPTIONS(w); wash = w; },
+
+    /**
      * WHAT THE AIR HOLDS this frame, said by what fills it: weather and mist kits call it for you (life.lights(r)), a storm or a
      * burst of steam of your own calls it every frame. The lamps then show in the air (addLight). The strongest word counts;
      * env.air, where the scene has one, stands above them all.
@@ -2751,6 +2792,7 @@ export function createRenderer(canvas, opts = {}) {
       const camIX = E.camI[0], camIY = E.camI[1];
       syncSize();
       E.noScreen = !screenFx || fx.skipAir; E.noAir = fx.skipAir; E.lensCount = fx.lensCount;
+      placeWash();
       resolveEnv(env, E, ctx, W, H);
       resetState();
       let draws = 0;

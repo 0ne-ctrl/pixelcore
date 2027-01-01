@@ -425,6 +425,15 @@ export function createGradePass(gl, caps, size) {
       gl.uniform1i(L.u_cycles, turn ? 1 : 0);
       gl.uniform1i(L.u_lensN, E.lensCount | 0);
       if (E.lensCount > 0) gl.uniform4fv(L.u_lens, E.lenses);
+      gl.uniform1i(L.u_washN, E.washN);
+      if (E.washN >= 0) {
+        gl.uniform4fv(L.u_wash, E.wash);
+        gl.uniform2fv(L.u_washO, E.washO);
+        gl.uniform3fv(L.u_washTint, E.washTint);
+        gl.uniform3fv(L.u_washHue, E.washHue);
+        gl.uniform3fv(L.u_washLight, E.washLight);
+        if (E.washN > 0) gl.uniform4fv(L.u_washAt, E.washAt);
+      }
       gl.uniform4fv(L.u_screen, E.screen);
       gl.uniform4fv(L.u_window, E.window);
       // the vignette: its own centre and radius, or the middle and half the size of what the screen shows
