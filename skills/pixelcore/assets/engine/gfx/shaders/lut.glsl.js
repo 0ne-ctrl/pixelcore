@@ -55,7 +55,8 @@
 //     'camera': colour split before the exposure, vignette on the light after it, flash on the sRGB colour before the snap.
 //   * WASH (r.setWash; off by default): the picture is drained of its colours and gets them back where SPOTS lie. A px has a
 //     level 0 … 1: the picture's own, or that of the strongest spot over it. Colours near wash.hue come back first (whole at
-//     level 0.5), the opposite ones last (from 0.5 on). Emissive px keep the share wash.glow of their colour at any level.
+//     level 0.5), the opposite ones last (from 0.5 on). Emissive px keep the share wash.glow of their colour at any level,
+//     and px of emissive byte 1 (too faint to shine) all of it: what must stand out whole in a drained scene.
 //     The edge of a spot is ragged like water colour on paper, in world px, and resolved in four flat steps with an ordered
 //     seam. A spot with `light` shines along its edge and over-saturates it: a front that passes. After the grade, before
 //     the vignette's colour, the flash and the snap.
@@ -135,6 +136,7 @@ vec3 washed(vec3 s, ivec2 P, float e) {
   float m = length(c), near = m > 1.0e-4 ? 0.5 + 0.5 * dot(c / m, u_washHue) : 0.0;
   float back = clamp(lv * 2.0 - 1.0 + near, 0.0, 1.0);
   back = max(back, u_wash.y * smoothstep(0.02, 0.3, e));
+  if (abs(e * 255.0 - 1.0) < 0.5) back = 1.0;
   lit = floor(lit * lit * 6.0 + bayer4(w + 2)) / 6.0;
   s = mix(y * u_washTint, s, back * (1.0 + 0.5 * lit));
   return clamp(s + u_washLight * lit * (0.12 + 0.88 * y), 0.0, 1.0);
