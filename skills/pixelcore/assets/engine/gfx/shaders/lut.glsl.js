@@ -110,17 +110,17 @@ uniform vec4 u_vigCol;       // the colour it gives the px to: linear rgb, 1 whe
 uniform vec4 u_flash;        // r.flash 'camera': sRGB colour × its share, share of the picture that stays (1 = no flash)
 uniform int u_washN;         // r.setWash: its spots, −1 = off
 uniform vec4 u_wash;         // level where no spot lies, share of its colour an emissive px keeps, px of a spot's seam, px its light reaches
-uniform vec2 u_washO;        // world px of buffer px 0
+uniform vec3 u_washO;        // world px of buffer px 0, least level of sky px
 uniform vec3 u_washTint;     // what grey turns to
 uniform vec3 u_washHue;      // the hue that comes back first: its way from grey in sRGB, length 1
 uniform vec3 u_washLight;    // the light of a front
 uniform vec4 u_washAt[${WASH_MAX * 2}];
 out vec4 o;
 
-// WASH. The px P of sRGB colour s and emissive byte e (0 … 1).
-vec3 washed(vec3 s, ivec2 P, float e) {
+// WASH. The px P of sRGB colour s and emissive byte e (0 … 1); sky: a px of a layer at z 1.
+vec3 washed(vec3 s, ivec2 P, float e, bool sky) {
   float lv = u_wash.x, lit = 0.0;
-  ivec2 w = P + ivec2(u_washO);
+  ivec2 w = P + ivec2(u_washO.xy);
   for (int i = 0; i < ${WASH_MAX}; i++) {
     if (i >= u_washN) break;
     vec4 A = u_washAt[i * 2], B = u_washAt[i * 2 + 1];
@@ -131,6 +131,7 @@ vec3 washed(vec3 s, ivec2 P, float e) {
     lv = max(lv, mix(u_wash.x, A.w, min(floor(t * 4.0 + bayer4(w)), 4.0) * 0.25));
     lit = max(lit, B.x * max(1.0 - abs(d) / u_wash.w, 0.0));
   }
+  if (sky) lv = max(lv, u_washO.z);
   float y = luma(s);
   vec3 c = s - y;
   float m = length(c), near = m > 1.0e-4 ? smoothstep(0.1, 0.9, dot(c / m, u_washHue)) : 0.0;
@@ -331,7 +332,7 @@ void main() {
 #endif
   vec3 s = graded(hdr.rgb + (frame || glows ? vec3(0.0) : bloom), 1.0 - taken, frame || glows || keeps ? 1.0 : u_opts.x, keeps ? 64.0 : 1.0);
   if (glows) s = clamp(s + graded(hdr.rgb + bloom, 1.0 - taken, u_opts.x, 1.0) - graded(hdr.rgb, 1.0 - taken, u_opts.x, 1.0), 0.0, 1.0);
-  if (u_washN >= 0) s = washed(s, P, texelFetch(u_aux, px, 0).g);
+  if (u_washN >= 0) s = washed(s, P, texelFetch(u_aux, px, 0).g, zb > 254.5);
   // (its colour comes in as light after the grade: at a share of 1 the px is that colour, whatever the exposure)
   taken *= u_vigCol.a;
   if (taken > 0.0) s = linearToSrgb(min(srgbToLinear(s) + u_vigCol.rgb * taken, vec3(1.0)));

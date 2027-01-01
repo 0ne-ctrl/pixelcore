@@ -428,7 +428,7 @@ export function createGradePass(gl, caps, size) {
       gl.uniform1i(L.u_washN, E.washN);
       if (E.washN >= 0) {
         gl.uniform4fv(L.u_wash, E.wash);
-        gl.uniform2fv(L.u_washO, E.washO);
+        gl.uniform3fv(L.u_washO, E.washO);
         gl.uniform3fv(L.u_washTint, E.washTint);
         gl.uniform3fv(L.u_washHue, E.washHue);
         gl.uniform3fv(L.u_washLight, E.washLight);

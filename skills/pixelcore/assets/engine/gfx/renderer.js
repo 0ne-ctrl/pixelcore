@@ -299,7 +299,7 @@ export function createResolvedEnv() {
     /** @type {Float32Array|null} r.lens() records of the frame (passes/fx.js) */ lenses: null,
     lensCount: 0, noScreen: false,
     // r.setWash (lut.glsl.js WASH): spots in use (−1 = off); level, glow, seam, reach; world px of buffer px 0; tint, hue, light; the spots
-    washN: -1, wash: f(4), washO: f(2), washTint: f(3), washHue: f(3), washLight: f(3), washAt: f(WASH_MAX * WASH_STRIDE),
+    washN: -1, wash: f(4), washO: f(3), washTint: f(3), washHue: f(3), washLight: f(3), washAt: f(WASH_MAX * WASH_STRIDE),
   };
 }
 
@@ -694,7 +694,7 @@ const BENCH_OPTIONS = takes('r.bench', 'frames rounds');
 const AUTO_QUALITY_OPTIONS = takes('r.setAutoQuality', 'floor:high|med|low ceil:high|med|low slowMs windowFrames windowMs downWindows upAfterMs');
 const FILL_AIR_OPTIONS = often(takes('r.fillAir', 'show reach grain rough hue'));
 const NO_SPOTS = Object.freeze([]);
-const WASH_OPTIONS = often(takes('r.setWash', 'level glow tint hue light seam reach spots'));
+const WASH_OPTIONS = often(takes('r.setWash', 'level glow sky tint hue light seam reach spots'));
 const LENS_OPTIONS = often(takes('r.lens', 'z parallax seed edge cell squash up'));
 const DARK_MAP_OPTIONS = often(takes('r.setDarkMap', 'x y tile'));
 const LIVE_LAYER_OPTIONS = takes('r.addLiveLayer', 'x y w h z parallax draw glows casts shade keep depth mats');
@@ -775,7 +775,7 @@ export function createRenderer(canvas, opts = {}) {
     const tint = wash.tint, hue = wash.hue ?? 0x8060ff, light = wash.light ?? 0xffffff;
     E.washN = n;
     E.wash[0] = wash.level; E.wash[1] = wash.glow ?? 0.5; E.wash[2] = Math.max(1, wash.seam ?? 22); E.wash[3] = Math.max(1, wash.reach ?? 20);
-    E.washO[0] = ox; E.washO[1] = oy;
+    E.washO[0] = ox; E.washO[1] = oy; E.washO[2] = wash.sky ?? 0;
     const r = (hue >> 16) / 255, g = ((hue >> 8) & 255) / 255, b = (hue & 255) / 255, y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     const m = Math.hypot(r - y, g - y, b - y) || 1;
     E.washHue[0] = (r - y) / m; E.washHue[1] = (g - y) / m; E.washHue[2] = (b - y) / m;
@@ -2526,12 +2526,13 @@ export function createRenderer(canvas, opts = {}) {
      *   level   0 … 1: how much colour is back where no spot lies: 0 grey, 0.5 the colours near `hue` whole and the opposite
      *           ones still grey, 1 the picture as it is
      *   glow    0.5: share of its colour an emissive px keeps at any level, so that lamps and signs stay readable
+     *   sky     0: the least level of the sky (layers at z 1): 1 = a window on a place that still has its colours
      *   tint    [1, 1, 1]: what the greys are multiplied by (sRGB)
      *   hue     0xRRGGBB: the colour that comes back first
      *   light   0xRRGGBB: the light of a front · seam 22: px over which a spot's edge fades in · reach 20: px its light reaches
      *   spots   at most 4 of { x, y, r, level, light, ragged }: centre in world px, radius, the level inside, how much its
      *           edge shines (0), px by which the edge wanders (0). Where they overlap the highest level counts
-     * @param {{ level: number, glow?: number, tint?: ReadonlyArray<number>, hue?: number, light?: number, seam?: number, reach?: number,
+     * @param {{ level: number, glow?: number, sky?: number, tint?: ReadonlyArray<number>, hue?: number, light?: number, seam?: number, reach?: number,
      *   spots?: ReadonlyArray<{ x: number, y: number, r: number, level: number, light?: number, ragged?: number }> } | null} w
      */
     setWash(w) { if (w) WASH_OPTIONS(w); wash = w; },
