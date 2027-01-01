@@ -133,12 +133,13 @@ vec3 washed(vec3 s, ivec2 P, float e) {
   }
   float y = luma(s);
   vec3 c = s - y;
-  float m = length(c), near = m > 1.0e-4 ? 0.5 + 0.5 * dot(c / m, u_washHue) : 0.0;
+  float m = length(c), near = m > 1.0e-4 ? smoothstep(0.1, 0.9, dot(c / m, u_washHue)) : 0.0;
   float back = clamp(lv * 2.0 - 1.0 + near, 0.0, 1.0);
   back = max(back, u_wash.y * smoothstep(0.02, 0.3, e));
   if (abs(e * 255.0 - 1.0) < 0.5) back = 1.0;
   lit = floor(lit * lit * 6.0 + bayer4(w + 2)) / 6.0;
-  s = mix(y * u_washTint, s, back * (1.0 + 0.5 * lit));
+  // (the greys weigh the three channels alike, or what is painted blue would go dark)
+  s = mix(mix(y, (s.r + s.g + s.b) / 3.0, 0.6) * u_washTint, s, back * (1.0 + 0.5 * lit));
   return clamp(s + u_washLight * lit * (0.12 + 0.88 * y), 0.0, 1.0);
 }
 
